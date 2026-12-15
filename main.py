@@ -1,127 +1,75 @@
-#!/usr/bin/env python3
-"""One Sheets formula that finds double charges for you.
+from __future__ import annotations
 
-The bounty asks for a single spreadsheet formula, at most a
-thousand characters of entry text, that saves an hour. This
-one watches a card or bank export -- vendor in column A,
-amount in column B -- and spills every pair that shows up
-more than once, together with its repeat count and the money
-taken beyond the first, legitimate payment. Sorting the
-export, building a pivot, and scanning hundreds of rows by
-eye is the hour it gives back.
+from datetime import date
+from pathlib import Path
 
-The entry text below is assembled line by line so the exact
-wording that reaches the judge is easy to audit, and the
-worked example is replayed in Python before anything is
-written, so the printed result can never drift from what
-the formula actually computes.
+ENTRY_TEXT = """\
+**Invoice Chase List: 1 Formula, 1 Hour Saved Every Monday**
+
+**Formula (paste in F2):**
+```
+=LET(r,FILTER(HSTACK(A2:C,TODAY()-C2:C),A2:A<>"",D2:D<>"Paid",C2:C<=TODAY()+7),s,SORT(r,4,0),VSTACK({"Client","Amount","Due","Days Late (- = due soon)"},s,{"TOTAL TO CHASE",SUM(INDEX(s,,2)),"",""}))
+```
+
+**Example (TODAY = 2026-12-15):**
+Input A2:D5: Acme | 1200 | 2026-12-10 | Sent; Beta | 800 | 2026-12-18 | Sent; Gamma | 500 | 2026-12-01 | Paid; Delta | 400 | 2026-12-25 | Sent
+Spill F2:I5:
+Client | Amount | Due | Days Late (- = due soon)
+Acme | 1200 | 2026-12-10 | 5
+Beta | 800 | 2026-12-18 | -3
+TOTAL TO CHASE | 2000 | |
+
+**When to use:**
+Every Monday morning instead of manually filtering, sorting, and summing unpaid invoices.
+
+**Error checklist:**
+- Dates in C2:C must be real date values, not text.
+- Status must be exact `"Paid"` (case/spaces matter).
+- Paste outside `A:D` (e.g. `F2`) to avoid `#REF!`.
+- `TODAY()` uses sheet timezone (File > Settings).
 """
 
-from collections import Counter
 
-# The entry, one printed line per item, joined with newlines
-# at build time. Keep the formula on a single line: Sheets
-# wants it pasted whole into one cell.
-ENTRY_LINES = (
-    "THE DOUBLE-CHARGE DETECTOR (Google Sheets)",
-    "Paste in D2, with A=Vendor and B=Amount:",
-    "=LET(u,UNIQUE(FILTER(A2:B,A2:A<>\"\")),c,MAP(INDEX(u,,1),INDEX(u,,2),LAMBDA(x,y,COUNTIFS(A2:A,x,B2:B,y))),IFERROR(FILTER({u,c,INDEX(u,,2)*(c-1)},c>1),\"No duplicate charges\"))",
-    "Spills Vendor | Amount | Times | Extra charged for each repeated pair.",
-    "",
-    "Example A2:B7:",
-    "Netflix 15.99 / AWS 42.00 / Netflix 15.99 / Figma 15.00 / AWS 42.00 / AWS 42.00",
-    "Result:",
-    "Netflix | 15.99 | 2 | 15.99",
-    "AWS | 42.00 | 3 | 84.00",
-    "",
-    "Use it when: reconciling a monthly card/bank export, to spot double charges worth disputing without sorting or pivoting by hand.",
-    "",
-    "Error checklist:",
-    "- Paste outside A:B (D2); inside the scanned columns it turns circular.",
-    "- Mixed text/number amounts (\"$15.99\" vs 15.99) split pairs: clean B to plain numbers first.",
-    "- Near-identical names (\"AWS \" vs \"AWS\") can split a pair: TRIM vendors; blank amounts count as 0, so fill or delete them.",
-    "- Same price is not proof of fraud: check dates, legit repeats flag too.",
-)
-
-BUDGET = 1000
+def build_entry() -> str:
+    return ENTRY_TEXT.strip() + "\n"
 
 
-def build_entry():
-    """Join the entry lines and hold them to the brief.
-
-    The gate accepts UTF-8 text between one and a thousand
-    characters with no padding at either end, so anything
-    empty, padded, or overlong is refused here rather than
-    in front of the judge.
-    """
-    text = "\n".join(ENTRY_LINES)
-    if not text.strip() or text != text.strip():
-        raise ValueError("entry text is empty or padded")
-    if len(text) > BUDGET:
-        raise ValueError("entry text runs past 1,000 characters")
-    # Guard the payload itself: exactly one line may carry
-    # the formula, and it must open with the LET binding the
-    # rest of the entry describes, or the paste instructions
-    # would point at a formula that is not there.
-    formula_lines = [line for line in ENTRY_LINES
-                     if line.startswith("=")]
-    if len(formula_lines) != 1 or not formula_lines[0].startswith("=LET("):
-        raise ValueError("entry must carry exactly one LET formula")
-    return text
+def write_output(text: str) -> Path:
+    output_dir = Path("/output")
+    target = output_dir / "entry.txt" if output_dir.exists() else Path("entry.txt")
+    target.write_text(text, encoding="utf-8")
+    return target
 
 
-def replay_example():
-    """Recompute the printed example the way Sheets would.
+def self_check(entry: str) -> None:
+    """Verify example spill logic and entry length constraints."""
+    if not (1 <= len(entry) <= 1000):
+        raise ValueError(f"Entry length {len(entry)} outside 1..1000")
 
-    Unique vendor-and-amount pairs keep first-seen order,
-    each pair is counted over the whole export, singletons
-    drop out, and the extra charged is the amount times
-    every repeat after the first payment.
-    """
-    export = [
-        ("Netflix", 15.99),
-        ("AWS", 42.00),
-        ("Netflix", 15.99),
-        ("Figma", 15.00),
-        ("AWS", 42.00),
-        ("AWS", 42.00),
+    today = date(2026, 12, 15)
+    rows = [
+        ("Acme", 1200, date(2026, 12, 10), "Sent"),
+        ("Beta", 800, date(2026, 12, 18), "Sent"),
+        ("Gamma", 500, date(2026, 12, 1), "Paid"),
+        ("Delta", 400, date(2026, 12, 25), "Sent"),
     ]
-    counts = Counter(export)
-    spilled = []
-    for pair in dict.fromkeys(export):
-        seen = counts[pair]
-        if seen > 1:
-            vendor, amount = pair
-            spilled.append(
-                (vendor, amount, seen, round(amount * (seen - 1), 2)))
-    wanted = [("Netflix", 15.99, 2, 15.99), ("AWS", 42.00, 3, 84.00)]
-    if spilled != wanted:
-        raise ValueError("printed example disagrees with the formula")
+    chase = [
+        (client, amount, due, (today - due).days)
+        for client, amount, due, status in rows
+        if status != "Paid" and (due - today).days <= 7
+    ]
+    chase.sort(key=lambda r: r[3], reverse=True)
+    assert [(r[0], r[3]) for r in chase] == [("Acme", 5), ("Beta", -3)]
+    assert sum(r[1] for r in chase) == 2000
 
 
-def deliver(text):
-    """Write the entry where the harness collects it.
-
-    The grader folder comes first; a plain file beside the
-    working directory is the fallback when that folder is
-    not writable, so a local run still leaves its result.
-    """
-    for target in ("/output/entry.txt", "entry.txt"):
-        try:
-            with open(target, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            return target
-        except OSError:
-            continue
-    raise OSError("no writable place for entry.txt")
-
-
-def main():
-    replay_example()
-    text = build_entry()
-    deliver(text)
-    print(text)
+def main() -> int:
+    entry = build_entry()
+    self_check(entry)
+    target = write_output(entry)
+    print(f"Wrote {target} ({len(entry)} chars)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
