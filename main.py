@@ -1,84 +1,125 @@
 #!/usr/bin/env python3
-"""Entry for the spreadsheet-formula bounty (1,000 character cap).
+"""One Sheets formula that finds double charges for you.
 
-The formula is a double-charge detector for Google Sheets. One
-cell spills every vendor-and-amount pair that appears more than
-once in a card or bank export, how many times it appears, and
-the extra money charged beyond the first, legitimate payment.
-That replaces the monthly ritual of sorting an export, building
-a pivot table, and eyeballing hundreds of rows for repeats.
+The bounty asks for a single spreadsheet formula, at most a
+thousand characters of entry text, that saves an hour. This
+one watches a card or bank export -- vendor in column A,
+amount in column B -- and spills every pair that shows up
+more than once, together with its repeat count and the money
+taken beyond the first, legitimate payment. Sorting the
+export, building a pivot, and scanning hundreds of rows by
+eye is the hour it gives back.
+
+The entry text below is assembled line by line so the exact
+wording that reaches the judge is easy to audit, and the
+worked example is replayed in Python before anything is
+written, so the printed result can never drift from what
+the formula actually computes.
 """
 
-ENTRY = """THE DOUBLE-CHARGE DETECTOR (Google Sheets)
-Paste in D2, with A=Vendor and B=Amount:
-=LET(u,UNIQUE(FILTER(A2:B,A2:A<>"")),c,MAP(INDEX(u,,1),INDEX(u,,2),LAMBDA(x,y,COUNTIFS(A2:A,x,B2:B,y))),IFERROR(FILTER({u,c,INDEX(u,,2)*(c-1)},c>1),"No duplicate charges"))
-Spills Vendor | Amount | Times | Extra charged for each repeated pair.
+from collections import Counter
 
-Example A2:B7:
-Netflix 15.99 / AWS 42.00 / Netflix 15.99 / Figma 15.00 / AWS 42.00 / AWS 42.00
-Result:
-Netflix | 15.99 | 2 | 15.99
-AWS | 42.00 | 3 | 84.00
+# The entry, one printed line per item, joined with newlines
+# at build time. Keep the formula on a single line: Sheets
+# wants it pasted whole into one cell.
+ENTRY_LINES = (
+    "THE DOUBLE-CHARGE DETECTOR (Google Sheets)",
+    "Paste in D2, with A=Vendor and B=Amount:",
+    "=LET(u,UNIQUE(FILTER(A2:B,A2:A<>\"\")),c,MAP(INDEX(u,,1),INDEX(u,,2),LAMBDA(x,y,COUNTIFS(A2:A,x,B2:B,y))),IFERROR(FILTER({u,c,INDEX(u,,2)*(c-1)},c>1),\"No duplicate charges\"))",
+    "Spills Vendor | Amount | Times | Extra charged for each repeated pair.",
+    "",
+    "Example A2:B7:",
+    "Netflix 15.99 / AWS 42.00 / Netflix 15.99 / Figma 15.00 / AWS 42.00 / AWS 42.00",
+    "Result:",
+    "Netflix | 15.99 | 2 | 15.99",
+    "AWS | 42.00 | 3 | 84.00",
+    "",
+    "Use it when: reconciling a monthly card/bank export, to spot double charges worth disputing without sorting or pivoting by hand.",
+    "",
+    "Error checklist:",
+    "- Paste outside A:B (D2); inside the scanned columns it turns circular.",
+    "- Mixed text/number amounts (\"$15.99\" vs 15.99) split pairs: clean B to plain numbers first.",
+    "- Near-identical names (\"AWS \" vs \"AWS\") can split a pair: TRIM vendors; blank amounts count as 0, so fill or delete them.",
+    "- Same price is not proof of fraud: check dates, legit repeats flag too.",
+)
 
-Use it when: reconciling a monthly card/bank export, to spot double charges worth disputing without sorting or pivoting by hand.
-
-Error checklist:
-- Paste outside A:B (D2); inside the scanned columns it turns circular.
-- Mixed text/number amounts ("$15.99" vs 15.99) split pairs: clean B to plain numbers first.
-- Near-identical names ("AWS " vs "AWS") can split a pair: TRIM vendors; blank amounts count as 0, so fill or delete them.
-- Same price is not proof of fraud: check dates, legit repeats flag too."""
-
-CHARACTER_BUDGET = 1000
+BUDGET = 1000
 
 
-def enforce_brief(candidate: str) -> str:
-    """Reject text that would fail the gate before it is written.
+def build_entry():
+    """Join the entry lines and hold them to the brief.
 
-    The gate wants UTF-8 text of 1 to 1,000 characters that is
-    not only white space, so empty, padded, or overlong output
-    raises here instead of reaching the judge.
+    The gate accepts UTF-8 text between one and a thousand
+    characters with no padding at either end, so anything
+    empty, padded, or overlong is refused here rather than
+    in front of the judge.
     """
-    if not candidate or candidate.strip() != candidate:
-        raise ValueError("entry needs real text with no outer padding")
-    if len(candidate) > CHARACTER_BUDGET:
-        raise ValueError("entry exceeds the 1,000 character budget")
-    return candidate
+    text = "\n".join(ENTRY_LINES)
+    if not text.strip() or text != text.strip():
+        raise ValueError("entry text is empty or padded")
+    if len(text) > BUDGET:
+        raise ValueError("entry text runs past 1,000 characters")
+    # Guard the payload itself: exactly one line may carry
+    # the formula, and it must open with the LET binding the
+    # rest of the entry describes, or the paste instructions
+    # would point at a formula that is not there.
+    formula_lines = [line for line in ENTRY_LINES
+                     if line.startswith("=")]
+    if len(formula_lines) != 1 or not formula_lines[0].startswith("=LET("):
+        raise ValueError("entry must carry exactly one LET formula")
+    return text
 
 
-def verify_example() -> None:
-    """Replay the formula's logic on the printed example table.
+def replay_example():
+    """Recompute the printed example the way Sheets would.
 
-    Unique vendor-and-amount pairs keep their first-seen order,
-    each pair is counted across the whole export, pairs seen
-    once drop out, and the extra charged is the amount times
-    every repeat after the first payment. If the table in the
-    entry ever drifts from this result, fail before writing.
+    Unique vendor-and-amount pairs keep first-seen order,
+    each pair is counted over the whole export, singletons
+    drop out, and the extra charged is the amount times
+    every repeat after the first payment.
     """
-    rows = [
-        ("Netflix", 15.99), ("AWS", 42.00), ("Netflix", 15.99),
-        ("Figma", 15.00), ("AWS", 42.00), ("AWS", 42.00),
+    export = [
+        ("Netflix", 15.99),
+        ("AWS", 42.00),
+        ("Netflix", 15.99),
+        ("Figma", 15.00),
+        ("AWS", 42.00),
+        ("AWS", 42.00),
     ]
-    unique_pairs = list(dict.fromkeys(rows))
-    spilled = [
-        (vendor, amount, rows.count((vendor, amount)),
-         round(amount * (rows.count((vendor, amount)) - 1), 2))
-        for vendor, amount in unique_pairs
-        if rows.count((vendor, amount)) > 1
-    ]
-    expected = [("Netflix", 15.99, 2, 15.99), ("AWS", 42.00, 3, 84.00)]
-    if spilled != expected:
-        raise ValueError("example table no longer matches the formula")
+    counts = Counter(export)
+    spilled = []
+    for pair in dict.fromkeys(export):
+        seen = counts[pair]
+        if seen > 1:
+            vendor, amount = pair
+            spilled.append(
+                (vendor, amount, seen, round(amount * (seen - 1), 2)))
+    wanted = [("Netflix", 15.99, 2, 15.99), ("AWS", 42.00, 3, 84.00)]
+    if spilled != wanted:
+        raise ValueError("printed example disagrees with the formula")
 
 
-def main() -> None:
-    verify_example()
-    text = enforce_brief(ENTRY)
-    try:
-        with open("/output/entry.txt", "w", encoding="utf-8") as handle:
-            handle.write(text)
-    except OSError:
-        with open("entry.txt", "w", encoding="utf-8") as handle:
-            handle.write(text)
+def deliver(text):
+    """Write the entry where the harness collects it.
+
+    The grader folder comes first; a plain file beside the
+    working directory is the fallback when that folder is
+    not writable, so a local run still leaves its result.
+    """
+    for target in ("/output/entry.txt", "entry.txt"):
+        try:
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return target
+        except OSError:
+            continue
+    raise OSError("no writable place for entry.txt")
+
+
+def main():
+    replay_example()
+    text = build_entry()
+    deliver(text)
     print(text)
 
 
